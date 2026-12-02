@@ -47,6 +47,35 @@ the 3-bit k-quant, and versus `IQ4_KS` it needs ~21 % fewer body bits at equal q
 The decoder is also **exactly invertible** against its Python codec (max abs diff 0.0) and passes
 `racecheck` with 0 hazards.
 
+### Same box, same harness, same 424-item coding battery — against the fork's own quants
+
+At **identical file size** (662.6 MB, the size of the hosted `IQ3_KS`), task numbers only:
+
+| 1.5B, 662.6 MB | coding (424) | five-task mean | of F16 retention |
+|---|---:|---:|---:|
+| **K2 3.19 + SantanaQAT** | **50.2 %** | **63.2** | **92.0 %** |
+| `IQ3_KS` + its fair imatrix | 49.1 % | 60.1 | 86.6 % |
+| `IQ3_KT` + its fair imatrix | 46.5 % | 57.1 | 82.5 % |
+
+Best arm each, at the size the IK mix needs:
+
+| 1.5B | file | all-in bpw | coding (424) | five-task mean | of F16 retention |
+|---|---:|---:|---:|---:|---:|
+| **K2 3.34 + Q6_K, SantanaQAT** | **747.2 MB** | **3.87** | 50.2 % | **64.7** | **94.6 %** |
+| IK mix + its fair imatrix | 762.2 MB | 3.95 | **54.7 %** | 63.5 | 92.1 % |
+
+Read it as: **at equal size K2 buys +5.4 points of retention**, and the item-level five-task mean is
++3.2 pp (bootstrap 95 % CI [+0.6, +5.7]; axes-as-clusters [−1.8, +8.7], so the task *set* matters). The
+rounded rows above read 63.2 vs 60.1 — the +3.2 is computed from the items, not from the rounding.
+At the mix's size the
+best K2 arm is **+1.2 points of mean and +2.5 of retention and 2 % smaller**, while the mix keeps the
+coding edge (+4.5 pp, p = 0.056). Perplexity at a body-matched 3.34 bpw: K2 + SantanaQAT **10.2886**
+versus `IQ3_KS` **13.2312** (F16 10.3099) — 22 % lower, 20 % with the PTQ pack.
+Per-axis rows and the uncertainty analysis are in `measurement-log.md`; the item-level files behind the
+K2 arms are in `k2_evidence.tar.gz`. The IK arms were measured in the same session — their item files
+live in the run record, so those two rows are the one part of this table that a cold clone cannot
+re-derive.
+
 ## 2. Quick start (verify the published artifact in ~10 minutes)
 
 ```bash
@@ -110,7 +139,7 @@ released file, so the map can be re-derived instead of trusted.
 | path | what |
 |---|---|
 | `main.pdf`, `main.tex` | the paper: *K2 and SantanaQAT: how far is 3-bit LLM quantization from the rate–distortion bound?* |
-| `evidence/k2_evidence.tar.gz` | every per-item result behind every table (48 files) |
+| `k2_evidence.tar.gz` | the per-item result files behind the K2 tables (50 entries) |
 | `pipeline/` | SC sensitivity + RCO allocation + recipe format + the released map |
 | `qat/` | the QAT stage (SantanaQAT): both trainers, teacher cache, corpus mixer, benches - verbatim from the run record, with md5s |
 | `fig_rd.pdf`, `fig_ladder.pdf`, `fig_qat.pdf` | the three figures |
