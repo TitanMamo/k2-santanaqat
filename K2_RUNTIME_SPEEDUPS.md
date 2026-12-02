@@ -84,3 +84,31 @@ Unchanged from the PR analysis: prefill materialises the trellis once per chunk 
 stock int8 MMQ path, so it pays a construction cost per chunk that the native int8 types do not have.
 The 12 commits above cut that cost by ~40 %, not to zero. Removing the trellis decode entirely moves
 pp512 by 16 %, which bounds what any further kernel work can recover.
+
+## The 7B case — the head's t16 lane is 3 %, and the MMQ is not the deficit (2026-12-01)
+
+Same box, same binary (`build-spark`), 5 reps, `-p 2048 -n 0`, one model per run; the 7B artefact is
+`k2_7b_kl3m1e5.gguf` (3.18 bpw body). The volume was otherwise idle during these runs.
+
+| arm | pp2048 ub512 | pp2048 ub2048 |
+|---|---:|---:|
+| shipped (`K2_DEC_MAX_MB=128`) | 1,970 | 2,237 |
+| `K2_DEC_MAX_MB=0` — materialise the head too | 2,042 | 2,306 |
+| `K2_SKIP_DEC=1` — weight decode stubbed out (TIMING ONLY, weights are garbage) | 2,508 | 2,537 |
+| IK3_KS reference, same protocol | 2,461 | 2,377 |
+
+Three things follow, and they matter for how this file is read:
+
+1. **The matmul is not the deficit.** With the decode stubbed, the same binary is 6.7 % *faster* than
+   IK3_KS at ub 2048 (2,537 vs 2,377). Everything that separates the shipped arm from that ceiling is
+   the per-graph materialisation of the weights.
+2. **The output head is a per-token-tile cost.** It is 545 MB as Q8_0_K2, i.e. over the 128 MB
+   per-tensor cap, so it stays on the t16 lane and re-decodes its trellis once per 128-token tile:
+   fitting the two ubatch sizes gives **1.52 ms per tile + 3.2 ms per pass**, so ~24 of its 27 ms at
+   ub 2048 is decode. Materialising it is worth +3.1 % (ub 2048) and +3.7 % (ub 512) — and it is not
+   free: the graph's compute buffer goes 1,244 -> 1,792 MiB at ub 2048 and 311 -> 847 MiB at ub 512
+   (load-only measurement, so this is not a `logits_all` artefact). It therefore stays **opt-in**
+   (`K2_DEC_MAX_MB=0`) on a 12 GB card.
+3. **The 1.5B and 7B rows are not the same claim.** At 1.5B the decode is a larger share of a much
+   faster pass, which is why the 1.5B prefill figure (5,660) sits 34 % behind native int8 while the 7B
+   sits 5.9 % behind IK3_KS at the matched ubatch.
