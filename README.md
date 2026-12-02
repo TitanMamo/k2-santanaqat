@@ -112,6 +112,7 @@ released file, so the map can be re-derived instead of trusted.
 | `main.pdf`, `main.tex` | the paper: *K2 and SantanaQAT: how far is 3-bit LLM quantization from the rate–distortion bound?* |
 | `evidence/k2_evidence.tar.gz` | every per-item result behind every table (48 files) |
 | `pipeline/` | SC sensitivity + RCO allocation + recipe format + the released map |
+| `qat/` | the QAT stage (SantanaQAT): both trainers, teacher cache, corpus mixer, benches - verbatim from the run record, with md5s |
 | `fig_rd.pdf`, `fig_ladder.pdf`, `fig_qat.pdf` | the three figures |
 | `AGENTS.md` | **the operating manual** for an agent or a new maintainer: invariants, failure catalog, measured status |
 | `FLAGS.md` | **every flag and environment variable**, what it does, and whether it is safe |

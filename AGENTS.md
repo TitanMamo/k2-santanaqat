@@ -117,3 +117,82 @@ correct, not in this branch), entropy coding (1.000×), any single-sample compar
 released rate map · `FLAGS.md` for every switch · the companion progress repository
 ([`qwen25-q3-qat`](https://github.com/TitanMamo/qwen25-q3-qat)) for the failed arms and the full run record,
 including the ones that look like they should work and do not.
+
+## 10. The QAT stage (SantanaQAT) — read this before touching a training run
+
+The QAT scripts are in [`qat/`](qat/README.md), copied verbatim from the run record. There are **two
+trainers and they are not interchangeable**: `k2_qat_pilot.py` (trellis decoded once to f32, needs a
+24 GB card at 1.5B) produced the **published 1.5B numbers**; `k2_block_qat_v5.py` (trellis resident,
+`--payload`) is for models whose f16 master does not fit. See `qat/README.md` §1 before quoting either.
+What follows is everything an agent needs so that a QAT run is not guesswork.
+
+### 10.1 The corpus is deliberately duplicated — do not "fix" it
+The 7B/1.5B general corpus (`poolv3b65.npz`) is **27.5M presentations of 5.04M unique tokens**
+(5.46x; 18.3 % unique rows). It is produced by a round-robin interleave that wraps shorter sources so
+the domain ratio survives random sampling. **Deduplicating it violates the design** (measured: a deduped
+arm was built to test a hypothesis, then stopped — it is a control, not the protocol).
+The *encode* trace is the opposite case: its Hessian wants diverse text, so it is built from the
+**unique** rows only.
+
+### 10.2 The objective, and why the composite gate is not always a valid selector
+Loss = `CE + w*KL` (w = 10) over the teacher's top-k plus a tail bucket. Since `dKL/dCE = p_label`,
+the composite improves by `(1 + w*p_label)` per nat of CE — **8.9x where the teacher's top-1 equals
+the label, 1.8x where it does not**. The 7B F16 teacher is only **59.5 % top-1 accurate** on this
+corpus, so 40.5 % of tokens are contested and the composite gate *must* tip once the agreeing tokens
+are exhausted, whatever the learning rate. Consequences:
+* the trainer's **best-gate snapshot** is only a good selector when the teacher is much more accurate
+  than the pack; otherwise select on CE or on capability (`--save-final` keeps the last-step scales);
+* the trainer decides this itself (`--kl-mask auto`, default): it measures the teacher on the gate
+  (1.4 ms) and applies the KL only where the teacher agrees with the label when that accuracy is
+  under 95 %. The decision and the measured accuracy are printed. Do not override it by hand.
+* Diagnose any pack/teacher pair in ~2 s on the CPU before spending GPU time:
+  `python qat_tools/k2_qat_diagnose.py --cache <cache.pt> --npz <corpus.npz>`.
+
+### 10.3 lr and the KL weight scale with model width — and the shipped 7B recipe is λ=3, lr 1e-5, mask on
+The trained parameters are the per-tensor `su`/`sv` vectors: 1,536-wide at 1.5B, **3,584-wide at 7B**.
+The same lr moves the 7B roughly twice as far per element. Ladder measured on the 7B: **5e-5 breaks**
+(KL +40 % in 5 steps), **2e-5 drifts** (gate above the PTQ by step 10), **1e-5 trains**, **5e-6** also
+trains and was the first good point.
+
+Do not transfer the 1.5B's 5e-5. Do not assume one lever either — the shipped 7B arm is three changes
+against the previous artefact, each measured singly on its own recipe:
+
+| 7B arm (375 x batch 4, `--payload-no-fused`, `--save-final`) | PPL 80ch | vs F16 (6.7890) |
+|---|---:|---:|
+| previous artefact: λ=10, lr 5e-5, `--kl-mask auto` | 6.8439 | +0.81 % |
+| **shipped: λ=3, lr 1e-5, `--kl-mask on`** | **6.8063** | **+0.26 %** |
+
+Lever deltas, each against the arm it was changed in (and *not* additive — lr and mask overlap):
+**λ 10 → 3** −0.14 %, **lr 5e-5 → 1e-5** −0.41 % (the larger of the two), **mask auto → on** −0.12 % at
+lr 1e-5 (−0.30 % at 5e-5).
+
+Capability is recovery, not gain: coding 331/424 (78.1 %) against the teacher's 334, HellaSwag
+71.65 % vs 72.00 % at n=2000. **`--kl-mask on` is required with this teacher cache, and `auto` cannot
+see why**: the cache's 38 gate rows are misaligned with the pool, so the gate reads 0.74 % accuracy and
+`auto` reduces to masking almost everything — the KL term is silently starved (that is what the previous
+artefact, λ=10 + `auto`, effectively was: CE-only). The mask itself is computed per training token,
+where the cache *is* aligned (50-60 %), so the arm is valid; only the printed percentage is the gate's.
+
+Two more levers, both closed:
+* `--ema` (iterate averaging of `su`/`sv`): worse on both axes. The flag stays, off.
+* `--shuffle`: the reader walks rows from the front, so an arm with fewer steps than the pool sees only
+  its prefix. `--shuffle` fixes that for cache-less runs; it is refused with `--tgt-cache`, which is
+  positional — so the 7B arm above still trains on rows 0..1499 of 53,702. That is a known limitation,
+  not a choice.
+
+### 10.4 Kernel path: it depends on the model size
+| path | 1.5B | 7B |
+|---|---|---|
+| `--payload` (fused Triton decode-into-GEMM) | **1.28x faster** | 4.16 s/step |
+| `--payload-no-fused` (f16 scratch + cuBLAS) | slower | **2.48 s/step = 1.68x faster** |
+At 7B the Triton kernel launches **2,548 programs per step** (one per 16-wide output tile x token
+block) and is launch-bound at ~3.3 TFLOPS; cuBLAS replaces it with one GEMM per Linear. The scratch
+path is also the *more faithful* one: it calls the reference decoder (`_ext.reconstruct`) rather than
+re-implementing it.
+
+### 10.5 The gate is 38 blocks = 17 distinct texts
+Block-bootstrap 95 % CI on the measured teacher accuracy is **+-4.6 points**. Treat any gate delta
+below ~1 % as unresolved (the same spirit as §8's +-4 points for coding items) and widen the gate with
+`qat_tools/k2_widen_gate.py` before quoting one. The gate rows must come from the same positions the
+teacher cache holds — `qat_tools/k2_make_cache_view.py` builds a matching (corpus, cache) pair for any
+`--nblocks`, and the trainer now refuses to start if the two disagree.

@@ -97,3 +97,42 @@ measured and does not work. Defaults are the upstream defaults unless stated.
 | `--temp 0` | greedy | **required for any coherence probe** (default sampling produces plausible nonsense) |
 | `-t N` | CPU threads | `6` on this box |
 | `-ub N` | micro-batch | only relevant for the CPU path experiments |
+
+## 6. QAT trainer (`qat_tools/k2_block_qat_v5.py`) — the stage that produces the SantanaQAT pack
+
+Present for both trainers in [`qat/`](qat/README.md) (see AGENTS.md §10). Defaults are the trainer's.
+The table below applies to `k2_block_qat_v5.py`; the 1.5B headline used `k2_qat_pilot.py`, whose
+recipe is in `qat/README.md` §2.
+
+| flag | meaning | our value | status / note |
+|---|---|---|---|
+| `--joint` | optimise all 392 scale tensors in one graph (the paper's recipe) | on for 7B | required for `--payload` at 7B (f16 masters do not fit 12 GB) |
+| `--payload` | trellis resident in VRAM, weights decoded per forward | on | memory-lean; picks the fused kernel unless overridden |
+| `--payload-no-fused` | f16 scratch + cuBLAS instead of the fused Triton GEMM | **on at 7B** | **1.68x faster at 7B**; at 1.5B the fused path is 1.28x faster. Also the more faithful path (reference decoder) |
+| `--kl-weight W` | weight of the top-k KL term (loss = CE + W*KL) | **`3` at 7B**, `10` at 1.5B | with a 59.5 %-accurate teacher this tips the composite gate; see `--kl-mask`. λ 10 -> 3 was -0.14 % PPL at 7B (AGENTS.md §10.3) |
+| `--kl-mask {auto,on,off}` | where the KL is applied | **`on` at 7B**, `auto` otherwise | measures the teacher on the gate (1.4 ms) and masks the KL to tokens where its top-1 equals the label when the teacher is under 95 % accurate. A perfect teacher makes it a no-op. `--kl-agree-only` is an alias for `on`. **At 7B the gate is misaligned with the cache (reads 0.74 %), so `auto` starves the KL - use `on`** |
+| `--save-final` | keep the LAST scales instead of the best-gate snapshot | **on at 7B**, off otherwise | the gate is a poor selector whenever the teacher is weak or misaligned; CE/capability is the target |
+| `--batch N` | sequences per update | `1` | batch 4 is 2.3x faster per ROW but ~1.7x slower per UPDATE; displacement is bought in updates (lr x updates), so batch 1 is the cheapest per unit of learning and the least repetitive |
+| `--steps` / `--warmup` | updates and warmup | 1500 / 100 | the validated 1.5B shape (batch 1 x 1500 = 768k presentations) |
+| `--lr` | AdamW lr on the scale vectors | **1e-5 at 7B** (5e-5 at 1.5B) | width-dependent: 5e-5 breaks at 7B, 2e-5 drifts, 1e-5 trains (shipped), 5e-6 also trains. lr 5e-5 -> 1e-5 was -0.41 % PPL, the largest single lever (AGENTS.md §10.3) |
+| `--gate-blocks N` | held-out blocks for the gate | `38` | **only 17 distinct texts; +-4.6 points**. Widen before quoting sub-1 % deltas |
+| `--gate-batch N` | gate rows per forward | `4` | no measurable effect on rate |
+| `--tgt-cache PATH` | precomputed teacher top-k logits | required at 7B | its `n_tr` must equal `--nblocks`; the trainer now refuses to start otherwise |
+| `--tgt-topk N` | top-k support for the KL | `32` | |
+| `--data-npz` / `--nblocks` | corpus and how many rows to read | poolv3b65 / 1500 | the corpus is deliberately duplicated (AGENTS.md §10.1); rows are read **sequentially**, so the prefix is what you get |
+| `--plateau-patience N` | window length in checkpoints (x `--eval-every`) used to judge stagnation | **8 (ON)** | compares the objective and its terms against their values N checkpoints ago; `0` disables |
+| `--plateau-eps E` | relative movement over that window that still counts as progress | `5e-4` (0.05%) | |
+| `--plateau-on {ce,gate}` | which term the early *note* watches | `ce` | the stop *recommendation* always requires both the objective and the KL to be flat |
+| `--plateau-stop` | stop at the warning instead of only printing it | off | the best-gate scales are still restored and saved |
+| `--profile` | torch.profiler on the last step, top-22 kernels | off | 3-step runs only; failures are caught so a finished run is never lost |
+| `--resume` | continue from `--out` if it exists | off | |
+| `--shuffle`, `--seed S` | draw rows from a seeded permutation of the WHOLE pool | off | the reader otherwise walks rows from the front, so a short arm sees only the prefix. **Refused with `--tgt-cache`** (positional) - so the 7B arm cannot use it |
+| `--ema K`, `--ema-start F` | export an EMA of `su`/`sv` instead of the best-gate snapshot | off (`0`) | **closed: worse on both axes**, kept for the record |
+
+Measured cost on one RTX 3060 (7B, 1,500 updates): **2.48 s/step with `--payload-no-fused`**, 4.16 s/step
+with the fused default.
+
+Evaluation flags (`k2_task_bench.py`, `qat/`): `--arc-split {ARC-Easy,ARC-Challenge}` (default Easy;
+**Easy saturates at 7B, 97.5 %, so use Challenge for an unsaturated axis**), `--n 0` = the whole split,
+and the run always prints a **per-200-item position breakdown** - ARC is ordered by source, so a prefix
+slice is biased (the same ordered-slice artefact that produced the bogus "HS 76 -> 74" claims).
