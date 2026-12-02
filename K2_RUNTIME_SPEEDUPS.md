@@ -85,30 +85,29 @@ stock int8 MMQ path, so it pays a construction cost per chunk that the native in
 The 12 commits above cut that cost by ~40 %, not to zero. Removing the trellis decode entirely moves
 pp512 by 16 %, which bounds what any further kernel work can recover.
 
-## The 7B case — the head's t16 lane is 3 %, and the MMQ is not the deficit (2026-12-01)
+## The 7B case — the deficit is the per-graph materialisation, not the matmul (2026-12-02)
 
-Same box, same binary (`build-spark`), 5 reps, `-p 2048 -n 0`, one model per run; the 7B artefact is
-`k2_7b_kl3m1e5.gguf` (3.18 bpw body). The volume was otherwise idle during these runs.
+One box, one binary (`build-spark`), 5 reps, `-p 2048 -n 0`, one model per run; the 7B artefact is
+`k2_7b_kl3m1e5.gguf` (3.18 bpw body). The FFN fusion is OFF in every row (see point 3).
 
 | arm | pp2048 ub512 | pp2048 ub2048 |
 |---|---:|---:|
-| shipped (`K2_DEC_MAX_MB=128`) | 1,970 | 2,237 |
-| `K2_DEC_MAX_MB=0` — materialise the head too | 2,042 | 2,306 |
-| `K2_SKIP_DEC=1` — weight decode stubbed out (TIMING ONLY, weights are garbage) | 2,508 | 2,537 |
-| IK3_KS reference, same protocol | 2,461 | 2,377 |
+| shipped | 1,942 | 2,186 |
+| `K2_SKIP_DEC=1` — weight decode stubbed out (TIMING ONLY, weights are garbage) | 2,333 | 2,378 |
+| IK3_KS, same protocol | 2,410 | 2,405 |
+| `K2_FFN_FUSE=1` — faster, numerically WRONG (point 3) | — | 2,296 |
 
-Three things follow, and they matter for how this file is read:
+1. **The decode is the whole gap.** Stubbing it takes the 7B to 2,378, i.e. parity with IK3_KS (2,405,
+   −1.1 %). The MMQ path is not the deficit, so no further kernel work on the matmul can close it; only
+   not paying the materialisation can.
+2. **Materialising the output head is neutral here, and was not before.** `K2_DEC_MAX_MB=0` (545 MB as
+   Q8_0_K2, over the 128 MB per-tensor cap) reads 2,185 vs 2,186 while costing 548 MB of compute buffer
+   (1,244 → 1,792 MiB at ub 2048, load-only measurement, so not a `logits_all` artefact). It measured
+   +3.1 % on the *fused* graph. Do not quote it as a standalone win.
+3. **`K2_FFN_FUSE=1` is worth ~+5 % and is currently numerically wrong.** It is 2,296 vs 2,186 at
+   ub 2048, but the deferred output rotation needs the `k2_fwht128` revision the swiglu kernel was
+   written against, and that revision was lost on 2026-12-01 (this file was truncated by an editing
+   accident and its tail restored from HEAD). With HEAD's fwht the fused path is garbage — 2-chunk
+   perplexity 138,671 versus 5.2064 — so it is opt-in until the fwht is restored. Every other number in
+   this file was measured with the fusion off.
 
-1. **The matmul is not the deficit.** With the decode stubbed, the same binary is 6.7 % *faster* than
-   IK3_KS at ub 2048 (2,537 vs 2,377). Everything that separates the shipped arm from that ceiling is
-   the per-graph materialisation of the weights.
-2. **The output head is a per-token-tile cost.** It is 545 MB as Q8_0_K2, i.e. over the 128 MB
-   per-tensor cap, so it stays on the t16 lane and re-decodes its trellis once per 128-token tile:
-   fitting the two ubatch sizes gives **1.52 ms per tile + 3.2 ms per pass**, so ~24 of its 27 ms at
-   ub 2048 is decode. Materialising it is worth +3.1 % (ub 2048) and +3.7 % (ub 512) — and it is not
-   free: the graph's compute buffer goes 1,244 -> 1,792 MiB at ub 2048 and 311 -> 847 MiB at ub 512
-   (load-only measurement, so this is not a `logits_all` artefact). It therefore stays **opt-in**
-   (`K2_DEC_MAX_MB=0`) on a 12 GB card.
-3. **The 1.5B and 7B rows are not the same claim.** At 1.5B the decode is a larger share of a much
-   faster pass, which is why the 1.5B prefill figure (5,660) sits 34 % behind native int8 while the 7B
-   sits 5.9 % behind IK3_KS at the matched ubatch.

@@ -57,25 +57,33 @@ At **identical file size** (662.6 MB, the size of the hosted `IQ3_KS`), task num
 | `IQ3_KS` + its fair imatrix | 49.1 % | 60.1 | 86.6 % |
 | `IQ3_KT` + its fair imatrix | 46.5 % | 57.1 | 82.5 % |
 
-Best arm each, at the size the IK mix needs:
-
-| 1.5B | file | all-in bpw | coding (424) | five-task mean | of F16 retention |
-|---|---:|---:|---:|---:|---:|
-| **K2 3.34 + Q6_K, SantanaQAT** | **747.2 MB** | **3.87** | 50.2 % | **64.7** | **94.6 %** |
-| IK mix + its fair imatrix | 762.2 MB | 3.95 | **54.7 %** | 63.5 | 92.1 % |
-
 Read it as: **at equal size K2 buys +5.4 points of retention**, and the item-level five-task mean is
 +3.2 pp (bootstrap 95 % CI [+0.6, +5.7]; axes-as-clusters [−1.8, +8.7], so the task *set* matters). The
 rounded rows above read 63.2 vs 60.1 — the +3.2 is computed from the items, not from the rounding.
-At the mix's size the
-best K2 arm is **+1.2 points of mean and +2.5 of retention and 2 % smaller**, while the mix keeps the
-coding edge (+4.5 pp, p = 0.056). Perplexity at a body-matched 3.34 bpw: K2 + SantanaQAT **10.2886**
-versus `IQ3_KS` **13.2312** (F16 10.3099) — 22 % lower, 20 % with the PTQ pack.
+Perplexity at a body-matched 3.34 bpw: K2 + SantanaQAT **10.2886** versus `IQ3_KS` **13.2312**
+(F16 10.3099) — 22 % lower, 20 % with the PTQ pack.
+
+The 7B, same binary and same protocol (all four rows from one session):
+
+| 7B, 3.18-3.19 bpw | file | PPL 80 ch | ARC (n=200) | GSM8K (n=200) | probes (n=98) |
+|---|---:|---:|---:|---:|---:|
+| **K2 3.18 + SantanaQAT** | 4.11 GB | **6.8120** | **97.0** | **79.0** | 86.7 |
+| `IQ3_KS` (3.1875 bpw) | 4.15 GB | 7.3932 | 95.5 | 72.0 | 85.7 |
+| `IQ3_KT` | 4.12 GB | 7.3269 | 95.5 | 74.0 | 89.8 |
+| IK mix | 4.66 GB | 7.0919 | 97.0 | 79.0 | 88.8 |
+
+At the same body rate K2 reads **7.9 % lower perplexity than `IQ3_KS`** (7.0 % than `IQ3_KT`), +1.5 ARC and
++7.0 GSM8K. It ties the mix on ARC and GSM8K while reading 3.9 % lower perplexity from a 12 % smaller
+file, and it **loses the 98-item probes axis** to both (86.7 vs 89.8 / 88.8 — n=98, ±3.5). Coding is
+78.1 % (331/424) against its F16 teacher's 78.8 %; the IK arms were not run on that axis. HellaSwag is
+absent on purpose: the only numbers on file for the IK arms are n=200, and at n=200 this harness reads
+the ordered slice (K2 73.0 there, 71.65 at n=2000).
+
 Per-axis rows and the uncertainty analysis are in `measurement-log.md`; the item-level files behind the
 K2 arms are in `k2_evidence.tar.gz`. The IK arms were measured in the same session — their item files
-live in the run record, so those two rows are the one part of this table that a cold clone cannot
-re-derive.
-
+live in the run record, so those rows are the one part of this table a cold clone cannot re-derive.
+One binary caveat: 6.8120 is what `build-spark` reads on this artifact, and all four rows above are that
+binary; the paper's 6.8063 for the same file comes from `build-cuda`. Never mix the two.
 ## 2. Quick start (verify the published artifact in ~10 minutes)
 
 ```bash
